@@ -1,99 +1,40 @@
-﻿global using static UnlimitedFuel.Logger;
-using System.Reflection;
-using System.IO;
+global using static UnlimitedFuel.Logger;
+using System;
 using HarmonyLib;
 using ModLoader.Framework;
 using ModLoader.Framework.Attributes;
-using UnityEngine;
-using VTOLAPI;
-
 
 namespace UnlimitedFuel;
 
-public class UnlimitedFuelComponent : MonoBehaviour {
-    private GameObject playerGameObject;
-    private VehicleMaster vm;
-    private FuelTank[] fuelTanks;
-    private double fuelValue = 760.0;
-
-    private void TryToSetFields() {
-        if (playerGameObject && fuelTanks != null) return;
-        if (fuelTanks is { Length: > 0 }) return;
-        
-        playerGameObject = VTAPI.GetPlayersVehicleGameObject();
-        if (playerGameObject == null) return;
-        vm = playerGameObject.GetComponent<VehicleMaster>();
-        if (vm == null) {
-            LogWarn("VehicleMaster not found");
-            return;
-        }
-        
-        fuelTanks = vm.fuelTanks;
-
-        foreach (var fuelTank in fuelTanks) {
-            if (!fuelTank) continue;
-            if (fuelTank.currentFuel < 100.0) {
-                fuelTank.currentFuel = 760.0;
-                break;
-            }
-            fuelValue = fuelTank.currentFuel;
-            break;
-        }
-    }
-
-    private void Awake() {
-        TryToSetFields();
-    }
-    
-    private void Update() {
-        if (fuelTanks == null) {
-            TryToSetFields();
-        }
-        
-        foreach (var fuelTank in fuelTanks ?? []) {
-            var currentFuelField = AccessTools.Field(typeof(FuelTank), "currentFuel");
-            if (currentFuelField == null) {
-                LogError("currentFuelField is null");
-                return;
-            }
-            currentFuelField.SetValue(fuelTank, fuelValue);
-        }
-    }
-}
-
 [ItemId("gabrielkaszewski.UnlimitedFuel")] // Harmony ID for your mod, make sure this is unique
 public class Main : VtolMod {
-    public string ModFolder;
-    private GameObject playerGameObject;
-    
-    private void Awake() {
-        ModFolder = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-        VTAPI.SceneLoaded += SceneLoaded;
-        VTAPI.MissionReloaded += MissionReloaded;
-    }
+    private Harmony harmony;
 
-    private void MissionReloaded() {
-        playerGameObject = VTAPI.GetPlayersVehicleGameObject();
-        if (playerGameObject == null) return;
-        playerGameObject.AddComponent<UnlimitedFuelComponent>();
+    private void Awake() {
+        harmony = new Harmony("gabrielkaszewski.UnlimitedFuel");
+        harmony.PatchAll(typeof(Main).Assembly);
+        Log("Loaded");
     }
 
     public override void UnLoad() {
-        // Destroy any objects
-        Destroy(playerGameObject.GetComponent<UnlimitedFuelComponent>());
+        harmony?.UnpatchSelf();
     }
+}
 
-    private void SceneLoaded(VTScenes scenes) {
-        switch (scenes) {
-            case VTScenes.CustomMapBase:
-            case VTScenes.Akutan:
-            case VTScenes.OpenWater:
-            case VTScenes.MeshTerrain:
-            case VTScenes.CustomMapBase_OverCloud:
-                playerGameObject = VTAPI.GetPlayersVehicleGameObject();
-                if (playerGameObject == null) return;
-                playerGameObject.AddComponent<UnlimitedFuelComponent>();
-                break;
-        }
+// Every fuel consumer (engines, APU, RCS, fuel dump) draws through FuelTank.RequestFuel.
+// For the player's aircraft, report full delivery and drain nothing, so the fuel load
+// (and weight) stays exactly as spawned. External tanks attached to the aircraft are children
+// of the player actor too, so they are covered as well.
+[HarmonyPatch(typeof(FuelTank), nameof(FuelTank.RequestFuel), typeof(double))]
+internal static class UnlimitedFuelPatch {
+    private static bool Prefix(FuelTank __instance, double deltaFuel, ref float __result) {
+        var scene = FlightSceneManager.instance;
+        var player = scene ? scene.playerActor : null;
+        if (!player || !__instance.transform.IsChildOf(player.transform))
+            return true;
+
+        __instance._fuelDrainBuffer += Math.Abs(deltaFuel); // keeps the fuel-flow gauge reading real consumption
+        __result = 1f;
+        return false;
     }
 }

@@ -7,8 +7,5 @@
     "AllowLoadOnStart": false,
     "ShowOnMainList": true,
     "DllHash": ""
-  },
-  "DependenciesIds": [
-    3265689427
-  ]
+  }
 }
